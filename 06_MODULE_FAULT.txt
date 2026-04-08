@@ -1,0 +1,141 @@
+MODULE: FAULT MANAGER (fault.h / fault.c)
+==========================================
+
+PURPOSE
+--------
+This module is responsible for tracking, counting, and persisting faults
+across cycles. It takes the fault signals raised by the Control module
+and manages them in a structured way.
+
+It runs FOURTH in every cycle, after control logic has been evaluated.
+
+─────────────────────────────────────────────────────────────────────────────
+
+CORE CONCEPT: BITWISE FAULT FLAGS
+-----------------------------------
+All active faults are stored in a single integer using bitwise operations.
+Each fault type occupies one bit position:
+
+  Bit 0 = FAULT_OVERSPEED
+  Bit 1 = FAULT_OVERTEMP
+  Bit 2 = FAULT_INVALID_GEAR
+  Bit 3 = FAULT_INVALID_MODE
+
+Example scenarios:
+  No faults active          -> fault_flags = 0000 (binary) = 0
+  Only overspeed active     -> fault_flags = 0001 (binary) = 1
+  Overspeed + invalid gear  -> fault_flags = 0101 (binary) = 5
+  All faults active         -> fault_flags = 1111 (binary) = 15
+
+Why bitwise?
+  - Compact: 4 faults in 1 integer instead of 4 separate booleans
+  - Fast: checking a fault is a single AND operation
+  - Scalable: adding a new fault just means adding a new bit position
+  - Standard: this is how real automotive ECUs manage fault flags (DTC flags)
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION 1: set_fault()
+------------------------
+What it does:
+  Sets a specific fault bit in fault_flags using bitwise OR.
+  Example: set_fault(FAULT_OVERSPEED) -> fault_flags |= FAULT_OVERSPEED
+
+When it's called:
+  When the control module detects a fault condition (overspeed, overtemp, etc.)
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION 2: clear_fault()
+--------------------------
+What it does:
+  Clears a specific fault bit using bitwise AND with NOT.
+  Example: clear_fault(FAULT_OVERSPEED) -> fault_flags &= ~FAULT_OVERSPEED
+
+When it's called:
+  When the condition that caused the fault is no longer present.
+  Example: speed drops below 120 -> overspeed fault is cleared.
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION 3: increment_fault_counter()
+---------------------------------------
+What it does:
+  Every time a fault is SET, its corresponding counter is incremented.
+  fault_counters[0] tracks how many times overspeed has occurred.
+  fault_counters[1] tracks overtemp occurrences. And so on.
+
+Why counters?
+  A fault that happens once might be a glitch.
+  A fault that happens 10 times is a real problem.
+  Counters give visibility into how often and how severely faults occur.
+  They also appear in logs so engineers can see fault history.
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION 4: update_fault_status()
+-----------------------------------
+What it does:
+  This is the main function called each cycle. It:
+  1. Checks which faults are currently active (from control module results)
+  2. Sets or clears fault bits accordingly
+  3. Increments counters for newly set faults
+  4. Updates persistent_counters for faults that remain active
+  5. Sets persistent_fault_flags for any fault active for 3+ consecutive cycles
+
+─────────────────────────────────────────────────────────────────────────────
+
+PERSISTENT FAULT TRACKING
+---------------------------
+A fault becomes "persistent" when it has been active for 3 or more
+consecutive cycles without clearing.
+
+How it works:
+  - persistent_counters[i] increments each cycle the fault stays active
+  - When persistent_counters[i] >= 3, the corresponding bit in
+    persistent_fault_flags is set
+  - If the fault clears, persistent_counters[i] resets to 0
+
+Why persistent faults matter:
+  - A single overspeed event might be a brief spike
+  - Overspeed for 3 consecutive cycles means the driver is consistently
+    exceeding the limit - this is a more serious condition
+  - Persistent faults trigger stricter state escalation (toward SAFE state)
+  - They are always visible in logs so nothing is hidden
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAULT COUNTER vs PERSISTENT COUNTER - THE DIFFERENCE
+------------------------------------------------------
+  fault_counters[i]       = TOTAL number of times fault i has ever occurred
+                            (never resets, keeps growing)
+
+  persistent_counters[i]  = number of CONSECUTIVE cycles fault i has been active
+                            (resets to 0 when fault clears)
+
+Example:
+  Cycle 1: overspeed active -> fault_counters[0]=1, persistent_counters[0]=1
+  Cycle 2: overspeed active -> fault_counters[0]=2, persistent_counters[0]=2
+  Cycle 3: overspeed clears -> fault_counters[0]=2, persistent_counters[0]=0
+  Cycle 4: overspeed active -> fault_counters[0]=3, persistent_counters[0]=1
+
+─────────────────────────────────────────────────────────────────────────────
+
+SCALABILITY - ADDING NEW FAULTS
+---------------------------------
+The design makes adding new faults easy:
+  1. Add a new value to the FaultType enum in types.h (e.g. FAULT_LOW_OIL = bit 4)
+  2. Add detection logic in the control module
+  3. The fault manager automatically handles it via the same set/clear/counter functions
+
+No restructuring of the fault manager is needed.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT GOES WRONG IF THIS MODULE IS REORDERED
+---------------------------------------------
+- If fault manager runs BEFORE control logic: it processes last cycle's fault
+  signals, making fault tracking always one cycle behind reality.
+- If fault manager runs AFTER state evaluation: the system state is decided
+  without knowing the current cycle's faults - completely incorrect.
+- If fault manager runs AFTER logging: the log prints stale fault data.

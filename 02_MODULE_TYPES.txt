@@ -1,0 +1,139 @@
+MODULE: TYPES (types.h)
+========================
+
+PURPOSE
+--------
+This is the foundation file of the entire project.
+It does NOT contain any logic or functions.
+It only defines the shared data structures, enumerations, and constants
+that every other module depends on.
+
+Think of it as the "common language" of the system - all modules speak using
+the types defined here.
+
+WHY A SEPARATE TYPES FILE?
+---------------------------
+Without a central types file, every module would define its own version of
+"VehicleMode" or "FaultStatus", leading to conflicts and duplication.
+By centralizing everything in types.h, all modules stay in sync automatically.
+
+─────────────────────────────────────────────────────────────────────────────
+
+ENUM 1: VehicleMode
+--------------------
+Represents the current operating mode of the vehicle.
+
+Values:
+  MODE_OFF          - Vehicle is completely off
+  MODE_ACC          - Accessory mode (radio, lights work, engine off)
+  MODE_IGNITION_ON  - Engine is running, full ECU active
+  MODE_FAULT        - System has detected an illegal state, locked into fault
+
+Why an enum?
+  Using an enum instead of raw integers (0,1,2,3) makes the code readable
+  and prevents invalid values from being assigned accidentally.
+
+─────────────────────────────────────────────────────────────────────────────
+
+ENUM 2: SystemState
+--------------------
+Represents the overall health of the ECU system.
+
+Values:
+  STATE_NORMAL    - Everything is fine, no active faults
+  STATE_DEGRADED  - One major fault or repeated warnings detected
+  STATE_SAFE      - Two or more persistent critical faults, system locked down
+
+This is different from VehicleMode.
+  VehicleMode = what the vehicle is doing (off, running, etc.)
+  SystemState = how healthy the system is (fine, warning, critical)
+
+─────────────────────────────────────────────────────────────────────────────
+
+ENUM 3: FaultType (Bitwise Flags)
+----------------------------------
+Represents the types of faults the system can detect.
+Each fault is assigned a unique BIT POSITION so multiple faults can be
+stored in a single integer using bitwise OR.
+
+Values:
+  FAULT_OVERSPEED      = bit 0  (value: 1)
+  FAULT_OVERTEMP       = bit 1  (value: 2)
+  FAULT_INVALID_GEAR   = bit 2  (value: 4)
+  FAULT_INVALID_MODE   = bit 3  (value: 8)
+
+Example:
+  If overspeed AND invalid gear are both active:
+  fault_flags = FAULT_OVERSPEED | FAULT_INVALID_GEAR = 1 | 4 = 5 (binary: 0101)
+
+  To CHECK if overspeed is active:
+  if (fault_flags & FAULT_OVERSPEED) -> true if bit 0 is set
+
+Why bitwise?
+  Memory efficient - all 4 faults stored in one integer.
+  Easy to add new faults - just add a new bit position.
+  Easy to check, set, and clear individual faults without affecting others.
+
+─────────────────────────────────────────────────────────────────────────────
+
+STRUCT 1: VehicleInput
+-----------------------
+Holds the raw input values read from sensors or user each cycle.
+
+Fields:
+  speed            - Vehicle speed in km/h
+  temperature      - Engine temperature in degrees Celsius
+  gear             - Current gear position (0 = neutral)
+  requested_mode   - The mode the driver/system is requesting
+
+This struct is filled by the INPUT module and then passed to all other modules.
+
+─────────────────────────────────────────────────────────────────────────────
+
+STRUCT 2: VehicleStatus
+------------------------
+Holds the current and previous state of the vehicle's operating status.
+
+Fields:
+  current_mode     - What mode the vehicle is currently in
+  previous_mode    - What mode it was in last cycle (used for transition checks)
+  system_state     - Current health state (NORMAL/DEGRADED/SAFE)
+  previous_state   - Previous health state (used to detect and log state changes)
+
+Keeping "previous" values is critical for:
+  - Detecting illegal mode transitions (e.g. OFF -> IGNITION_ON directly)
+  - Logging when a state change actually happened
+
+─────────────────────────────────────────────────────────────────────────────
+
+STRUCT 3: FaultStatus
+----------------------
+Holds all fault tracking data.
+
+Fields:
+  fault_flags            - Bitmask of currently ACTIVE faults this cycle
+  fault_counters[4]      - How many times each fault has occurred (index = bit position)
+  persistent_fault_flags - Bitmask of faults that have been active for 3+ cycles
+  persistent_counters[4] - How many consecutive cycles each fault has been active
+
+This struct is updated by the FAULT module and read by the STATE and LOG modules.
+
+─────────────────────────────────────────────────────────────────────────────
+
+CONSTANTS / MACROS
+-------------------
+These are fixed threshold values used across multiple modules:
+
+  SPEED_MIN = 0           Valid speed lower bound
+  SPEED_MAX = 200         Valid speed upper bound
+  TEMP_MIN  = -40         Valid temperature lower bound
+  TEMP_MAX  = 150         Valid temperature upper bound
+  GEAR_MIN  = 0           Valid gear lower bound
+  GEAR_MAX  = 5           Valid gear upper bound
+
+  OVERSPEED_THRESHOLD     = 120   Speed above this triggers overspeed fault
+  TEMP_CRITICAL_THRESHOLD = 110   Temperature above this is critical overheat
+  TEMP_HIGH_THRESHOLD     = 95    Temperature above this is high temp warning
+
+  PERSISTENT_FAULT_CYCLES = 3     Number of consecutive cycles before a fault
+                                  is considered "persistent"

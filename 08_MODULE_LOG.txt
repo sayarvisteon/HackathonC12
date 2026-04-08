@@ -1,0 +1,108 @@
+MODULE: LOGGER (log.h / log.c)
+================================
+
+PURPOSE
+--------
+This module handles all console output for the system.
+It prints a structured summary at the end of every cycle showing
+exactly what happened: inputs received, mode, faults, state, and any warnings.
+
+It runs SIXTH (last) in every cycle, after all decisions have been made.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHY A DEDICATED LOG MODULE?
+-----------------------------
+Without a dedicated log module, every other module would print its own
+messages in its own format. This leads to:
+  - Inconsistent output (hard to read)
+  - Duplicate or missing information
+  - No clear cycle boundary in the output
+
+By centralising all output here, the log is always:
+  - Consistent in format
+  - Complete (covers all modules)
+  - Printed once per cycle at the right time (after all decisions are final)
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION: log_cycle_summary()
+-------------------------------
+The main function called each cycle. It prints a full summary including:
+
+  1. Cycle number / header
+  2. Input values (speed, temperature, gear, mode requested)
+  3. Current vehicle mode
+  4. Active fault flags (which faults are set this cycle)
+  5. Fault counters (how many times each fault has occurred total)
+  6. Persistent faults (which faults have been active 3+ cycles)
+  7. System state (NORMAL / DEGRADED / SAFE)
+  8. State change notification (if state changed this cycle)
+  9. Any warnings (high temperature, etc.)
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT THE LOG OUTPUT LOOKS LIKE (example format)
+-------------------------------------------------
+
+  ============================================================
+  CYCLE 5 SUMMARY
+  ============================================================
+  INPUTS   : Speed=130 | Temp=100 | Gear=4 | Requested Mode=IGNITION_ON
+  MODE     : IGNITION_ON (was: IGNITION_ON)
+  FAULTS   : [OVERSPEED] [HIGH_TEMP_WARNING]
+  COUNTERS : Overspeed=2 | Overtemp=0 | InvalidGear=0 | InvalidMode=0
+  PERSISTENT: None
+  STATE    : DEGRADED  *** STATE CHANGED from NORMAL ***
+  WARNING  : High temperature detected (100 C). Monitor closely.
+  ============================================================
+
+─────────────────────────────────────────────────────────────────────────────
+
+LOG CATEGORIES
+---------------
+
+NORMAL EXECUTION LOG
+  Printed every cycle even when nothing is wrong.
+  Shows inputs, mode, and confirms STATE_NORMAL.
+  Provides a baseline record of normal operation.
+
+WARNING LOG
+  Printed when a non-critical issue is detected.
+  Example: high temperature (95-110), speed approaching limit.
+  Does not indicate a fault, just a caution.
+
+FAULT LOG
+  Printed when a fault flag is set.
+  Includes: which fault, fault counter value, whether it's persistent.
+  Example: "FAULT SET: OVERSPEED | Count: 3 | Persistent: YES"
+
+STATE CHANGE LOG
+  Printed ONLY when the system state changes (previous != current).
+  Includes: old state, new state, reason for change.
+  Example: "STATE CHANGE: NORMAL -> DEGRADED | Reason: Overspeed fault active"
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHY LOGGING RUNS LAST
+----------------------
+The log must reflect the FINAL state of everything after all decisions
+have been made in the current cycle.
+
+If logging ran earlier:
+  - It would print fault data before faults were updated
+  - It would print the old system state before state evaluation ran
+  - State change notifications would be missed or wrong
+
+Running last guarantees the log is always accurate and complete.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT GOES WRONG IF THIS MODULE IS REORDERED
+---------------------------------------------
+- If logging runs BEFORE state evaluation: state shown in log is from
+  last cycle, missing any state change that just happened.
+- If logging runs BEFORE fault manager: fault flags and counters shown
+  are from last cycle, not the current one.
+- If logging runs BEFORE control logic: warnings and fault triggers
+  are not yet known, so the log is incomplete.

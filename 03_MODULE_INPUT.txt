@@ -1,0 +1,77 @@
+MODULE: INPUT (input.h / input.c)
+==================================
+
+PURPOSE
+--------
+This module is responsible for two things:
+  1. READING raw input values (speed, temperature, gear, mode) each cycle
+  2. VALIDATING those inputs before any other module uses them
+
+It is the FIRST module to run in every cycle.
+No other module should ever receive unvalidated data.
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION 1: read_inputs()
+--------------------------
+What it does:
+  Reads the four input values for the current cycle.
+  In a real ECU, this would read from hardware registers or CAN bus signals.
+  In this simulation, it reads from the user via console (keyboard input).
+
+Inputs it reads:
+  - speed           (integer, km/h)
+  - temperature     (integer, degrees Celsius)
+  - gear            (integer, gear position)
+  - requested_mode  (enum, which mode is being requested)
+
+Where the data goes:
+  All values are stored into the VehicleInput struct, which is then
+  passed to validate_inputs() and all downstream modules.
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION 2: validate_inputs()
+------------------------------
+What it does:
+  Checks every input value against its allowed range.
+  If a value is out of range, it does NOT crash - it handles it gracefully.
+
+Validation Rules:
+  Speed       : must be between 0 and 200 (km/h)
+  Temperature : must be between -40 and 150 (degrees Celsius)
+  Gear        : must be between 0 and 5
+  Mode        : must be one of the valid VehicleMode enum values
+
+What happens on invalid input:
+  - The invalid value is logged (a warning message is printed)
+  - The last known valid value is kept (the bad value is NOT used)
+  - The system continues running - it does NOT crash or stop
+
+Why "last known valid value"?
+  In a real vehicle, if a sensor sends garbage data for one cycle,
+  you don't want the car to suddenly behave as if speed is -999.
+  Keeping the last valid value is a safety measure called "defensive programming".
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHY THIS MODULE RUNS FIRST
+----------------------------
+Every other module depends on the input data being clean and valid.
+- The Mode module needs a valid requested_mode to check transitions
+- The Control module needs valid speed, temperature, gear to evaluate thresholds
+- The Fault module needs correct data to decide what faults to set
+
+If invalid data reaches those modules, the entire system could make wrong decisions.
+Running input validation first guarantees a clean data foundation for the whole cycle.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT GOES WRONG IF THIS MODULE IS SKIPPED OR REORDERED
+--------------------------------------------------------
+- If validation runs AFTER control logic: control logic may act on garbage values,
+  triggering false faults or missing real ones.
+- If validation is skipped entirely: a speed of 9999 could trigger overspeed,
+  a gear of -1 could cause undefined behaviour, a bad mode could crash the system.
+- If read_inputs runs AFTER update_mode: the mode update uses last cycle's input,
+  making the system always one cycle behind.

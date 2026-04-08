@@ -1,0 +1,122 @@
+MODULE: MAIN SCHEDULER (main.c)
+================================
+
+PURPOSE
+--------
+main.c is the entry point and the scheduler of the entire system.
+It does NOT contain any logic of its own.
+Its only job is to call the other modules in the correct order, every cycle.
+
+Think of it as the conductor of an orchestra - it doesn't play any instrument,
+but it ensures every instrument plays at the right time in the right order.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT MAIN.C DOES
+-----------------
+
+1. INITIALISATION (runs once at startup)
+   - Creates the three main data structures:
+       VehicleInput  input   = {0}   (all inputs start at zero/default)
+       VehicleStatus status  = {0}   (mode starts at OFF, state at NORMAL)
+       FaultStatus   faults  = {0}   (no faults active at start)
+   - Calls init_system() to set any non-zero defaults and print startup log
+
+2. THE INFINITE LOOP (runs forever)
+   Every iteration of this loop is one "cycle".
+   The following functions are called in EXACTLY this order, every cycle:
+
+   Step 1: read_inputs(&input)
+           -> Gets speed, temperature, gear, mode from user/sensors
+
+   Step 2: validate_inputs(&input, &status)
+           -> Checks all inputs are within valid ranges, rejects bad values
+
+   Step 3: update_mode(&status, &input, &faults)
+           -> Checks if requested mode transition is legal, updates mode
+
+   Step 4: run_control_checks(&input, &status, &faults)
+           -> Evaluates overspeed, temperature thresholds, gear validity
+
+   Step 5: update_fault_status(&faults)
+           -> Sets/clears fault bits, increments counters, tracks persistence
+
+   Step 6: evaluate_system_state(&status, &faults)
+           -> Decides NORMAL / DEGRADED / SAFE based on fault data
+
+   Step 7: log_cycle_summary(&input, &status, &faults)
+           -> Prints the full cycle summary to console
+
+   (then loop back to Step 1)
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHY THIS ORDER IS MANDATORY
+-----------------------------
+Each step depends on the output of the step before it:
+
+  read_inputs     -> provides raw data
+  validate_inputs -> cleans the data (control logic needs clean data)
+  update_mode     -> sets the operating context (control needs to know the mode)
+  run_control     -> detects conditions (fault manager needs these results)
+  update_faults   -> processes fault signals (state manager needs fault data)
+  evaluate_state  -> makes final health decision (logger needs final state)
+  log_summary     -> reports everything (must be last, needs all final data)
+
+Changing any step's position breaks the data dependency chain.
+
+─────────────────────────────────────────────────────────────────────────────
+
+DATA FLOW DIAGRAM
+------------------
+
+  [User/Sensors]
+       |
+       v
+  read_inputs()  ──────────────────────────────> VehicleInput struct
+       |
+       v
+  validate_inputs()  ──────────────────────────> VehicleInput (cleaned)
+       |
+       v
+  update_mode()  ──────────────────────────────> VehicleStatus.current_mode
+       |
+       v
+  run_control_checks()  ───────────────────────> FaultStatus (flags raised)
+       |
+       v
+  update_fault_status()  ──────────────────────> FaultStatus (counters updated)
+       |
+       v
+  evaluate_system_state()  ────────────────────> VehicleStatus.system_state
+       |
+       v
+  log_cycle_summary()  ────────────────────────> Console Output
+       |
+       v
+  [Next Cycle]
+
+─────────────────────────────────────────────────────────────────────────────
+
+INIT_SYSTEM()
+--------------
+Called once before the loop starts.
+Responsibilities:
+  - Set initial mode to MODE_OFF
+  - Set initial state to STATE_NORMAL
+  - Zero out all fault counters
+  - Print a startup message to the log
+  - Any hardware initialisation (in a real ECU)
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT MAIN.C DOES NOT DO
+-------------------------
+  - It does NOT validate inputs (that's input.c)
+  - It does NOT check faults (that's fault.c and control.c)
+  - It does NOT make state decisions (that's state.c)
+  - It does NOT print logs (that's log.c)
+
+This separation is intentional. If main.c did everything, the code would
+become a single massive unreadable file. Modular design keeps each concern
+isolated and independently testable.

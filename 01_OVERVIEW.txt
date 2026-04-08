@@ -1,0 +1,56 @@
+VEHICLE ECU SIMULATION - OVERALL OVERVIEW
+==========================================
+
+WHAT IS THIS PROJECT?
+----------------------
+This is a simulated Vehicle ECU (Electronic Control Unit) written in Embedded C.
+An ECU is the brain of a vehicle - it reads sensor data, makes decisions, and controls the vehicle's behaviour.
+
+This simulation mimics how a real ECU works by:
+- Reading vehicle inputs every cycle (speed, temperature, gear, mode)
+- Making decisions based on those inputs
+- Detecting faults and tracking them
+- Managing the vehicle's operating state
+- Logging everything that happens
+
+CORE CONCEPT - CYCLIC EXECUTION
+---------------------------------
+The entire system runs in an infinite loop. Every single loop iteration is called a "cycle".
+In every cycle, the SAME tasks run in the SAME fixed order - no exceptions.
+This is called a deterministic execution model - the behaviour is always predictable.
+
+Think of it like a heartbeat - every beat does the same thing, in the same order.
+
+WHY FIXED ORDER MATTERS
+------------------------
+If you change the order of tasks, the system breaks. For example:
+- If you log BEFORE checking faults, the log will show stale/wrong fault data
+- If you update the state BEFORE running control logic, the state will be based on old information
+- If you update the mode BEFORE reading inputs, you're making decisions on last cycle's data
+
+The fixed order ensures every module gets fresh, correct data from the module before it.
+
+THE 7-STEP CYCLE (every loop iteration)
+-----------------------------------------
+Step 1 - Read Inputs        : Get speed, temperature, gear, mode from user/sensors
+Step 2 - Update Mode        : Check if mode transition is legal, update or force FAULT
+Step 3 - Run Control Logic  : Check overspeed, temperature thresholds, gear validity
+Step 4 - Update Fault Manager : Set/clear fault flags, increment counters
+Step 5 - Evaluate System State : Decide if system is NORMAL, DEGRADED, or SAFE
+Step 6 - Generate Logs      : Print cycle summary, warnings, faults, state changes
+Step 7 - Wait / Continue    : Move to next cycle
+
+THE 8 MODULES
+--------------
+The project is split into 8 separate modules, each with a clear responsibility:
+
+1. types        - Shared data types used by all modules
+2. input        - Reading and validating raw inputs
+3. mode         - Managing vehicle operating mode
+4. control      - Evaluating speed, temperature, gear conditions
+5. fault        - Tracking and managing faults using bit flags
+6. state        - Deciding system health state (NORMAL/DEGRADED/SAFE)
+7. log          - Printing structured output to console
+8. main         - The scheduler that ties all modules together
+
+Each module is explained in its own .txt file.

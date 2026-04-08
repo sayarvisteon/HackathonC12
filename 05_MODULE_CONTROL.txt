@@ -1,0 +1,122 @@
+MODULE: CONTROL LOGIC (control.h / control.c)
+===============================================
+
+PURPOSE
+--------
+This module is the "brain" of the ECU's decision-making.
+It takes the validated inputs and evaluates them against defined thresholds
+to determine if anything is wrong with the vehicle's operating conditions.
+
+It does NOT set faults directly - it raises flags/signals that the
+Fault Manager module then processes.
+
+It runs THIRD in every cycle, after mode has been updated.
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION: run_control_checks()
+--------------------------------
+This is the main function of this module.
+It runs three independent checks every cycle:
+
+  1. Overspeed Check
+  2. Temperature Check
+  3. Gear Check
+
+─────────────────────────────────────────────────────────────────────────────
+
+CHECK 1: OVERSPEED
+-------------------
+Rule:
+  If speed > 120 km/h -> trigger overspeed condition
+
+What happens:
+  - FAULT_OVERSPEED flag is marked to be set in FaultStatus
+  - A warning is prepared for the log module
+  - The system does NOT immediately stop - it reports and continues
+
+Why 120?
+  This is the defined threshold in the system spec. In a real ECU,
+  this would be configurable per vehicle type.
+
+─────────────────────────────────────────────────────────────────────────────
+
+CHECK 2: TEMPERATURE
+---------------------
+Three possible outcomes based on temperature value:
+
+  CASE A: temperature > 110  ->  CRITICAL OVERHEAT
+    - Most severe condition
+    - FAULT_OVERTEMP flag is set
+    - Triggers state escalation toward SAFE state
+    - Must be logged with high priority
+
+  CASE B: temperature > 95 (but <= 110)  ->  HIGH TEMPERATURE WARNING
+    - Not yet critical, but concerning
+    - A warning is raised (not a full fault)
+    - Logged as a warning, not a fault
+    - System stays in DEGRADED if this is the only issue
+
+  CASE C: temperature <= 95  ->  NORMAL
+    - No action needed
+    - Temperature is within acceptable operating range
+
+Why these thresholds?
+  95 and 110 are the defined warning and critical limits in the spec.
+  Real ECUs use similar tiered thresholds to give early warnings before
+  a situation becomes critical.
+
+─────────────────────────────────────────────────────────────────────────────
+
+CHECK 3: GEAR VALIDITY
+-----------------------
+Rule:
+  Valid gears are 0 through 5 (0 = neutral, 1-5 = drive gears)
+  If gear is outside this range -> FAULT_INVALID_GEAR is flagged
+
+What happens:
+  - FAULT_INVALID_GEAR flag is marked in FaultStatus
+  - Logged as a fault
+  - System continues but fault counter increments
+
+Note: Gear validation in the INPUT module catches values outside the
+physical range (e.g. -1 or 99). The control module's gear check is a
+second layer that confirms the gear makes sense in the current context.
+
+─────────────────────────────────────────────────────────────────────────────
+
+PRIORITY HANDLING (Multiple Issues in One Cycle)
+--------------------------------------------------
+If multiple problems occur in the same cycle, they are reported in this order:
+
+  Priority 1 (Highest) : Critical Overheat      (temperature > 110)
+  Priority 2           : Invalid Mode / Gear     (illegal transition or bad gear)
+  Priority 3           : Overspeed               (speed > 120)
+  Priority 4 (Lowest)  : High Temperature        (temperature > 95)
+
+Why this order?
+  - Critical overheat can destroy an engine in seconds -> highest priority
+  - Invalid mode/gear means the system is in an undefined state -> very dangerous
+  - Overspeed is dangerous but the vehicle can still function briefly
+  - High temperature is a warning, not yet an emergency
+
+This priority order must be documented and consistently applied in logs.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHY THIS MODULE RUNS AFTER MODE UPDATE
+----------------------------------------
+Some checks only apply in certain modes.
+For example, overspeed is only meaningful when the vehicle is in IGNITION_ON.
+If the mode hasn't been updated yet, the control module might run checks
+that don't apply to the current operating context.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT GOES WRONG IF THIS MODULE IS REORDERED
+---------------------------------------------
+- If control runs BEFORE mode update: checks may apply to wrong mode context.
+- If control runs AFTER fault manager: fault manager processes stale control
+  results from the previous cycle, making fault tracking one cycle behind.
+- If control runs AFTER state evaluation: the system state is decided before
+  knowing what faults exist this cycle - completely wrong.

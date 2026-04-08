@@ -1,0 +1,135 @@
+DESIGN NOTE - ARCHITECTURE & DECISIONS
+========================================
+
+This document explains the architectural decisions behind the system:
+why the scheduler order was chosen, what each module is responsible for,
+how state transitions work, and how faults are handled.
+
+─────────────────────────────────────────────────────────────────────────────
+
+1. SCHEDULER FLOW - WHY THIS ORDER?
+-------------------------------------
+
+The 7-step cycle order is:
+  read_inputs -> validate_inputs -> update_mode -> run_control_checks
+  -> update_fault_status -> evaluate_system_state -> log_cycle_summary
+
+This order follows a strict DATA DEPENDENCY CHAIN:
+  Each step produces output that the next step needs as input.
+
+  read_inputs       : produces raw data
+  validate_inputs   : produces CLEAN data (control needs clean data)
+  update_mode       : produces current operating context (control needs this)
+  run_control       : produces fault SIGNALS (fault manager needs these)
+  update_faults     : produces fault STATUS (state manager needs this)
+  evaluate_state    : produces system HEALTH (logger needs this)
+  log_summary       : consumes everything, produces human-readable output
+
+Breaking this chain at any point means a module is working with
+incomplete or stale data, leading to incorrect behaviour.
+
+─────────────────────────────────────────────────────────────────────────────
+
+2. MODULE RESPONSIBILITIES (SINGLE RESPONSIBILITY PRINCIPLE)
+-------------------------------------------------------------
+
+Each module has ONE clear job and does not interfere with others:
+
+  types.h     : Define shared data structures only. No logic.
+  input.c     : Read and validate inputs only. No decisions.
+  mode.c      : Manage mode transitions only. No fault counting.
+  control.c   : Evaluate thresholds only. No state decisions.
+  fault.c     : Track fault flags and counters only. No logging.
+  state.c     : Decide system health state only. No fault detection.
+  log.c       : Print output only. No decisions or data modification.
+  main.c      : Orchestrate the cycle only. No business logic.
+
+This separation means:
+  - Each module can be tested independently
+  - A bug in one module doesn't corrupt another
+  - New features can be added to one module without touching others
+
+─────────────────────────────────────────────────────────────────────────────
+
+3. STATE TRANSITION LOGIC
+---------------------------
+
+Vehicle Mode Transitions (mode.c):
+  OFF -> ACC -> IGNITION_ON -> ACC -> OFF  (normal flow)
+  ANY -> FAULT                             (on illegal transition)
+  FAULT -> (requires reset)               (no auto-recovery)
+
+  Illegal transitions are blocked and force MODE_FAULT.
+  This prevents the vehicle from entering an undefined operating state.
+
+System State Transitions (state.c):
+  NORMAL -> DEGRADED  : when any fault flag is active
+  DEGRADED -> SAFE    : when 2+ faults are persistent (3+ consecutive cycles)
+  DEGRADED -> NORMAL  : when all fault flags clear
+  SAFE -> NORMAL      : ONLY on explicit reset (not automatic)
+
+  The SAFE state is a "latch" - once triggered, it holds until reset.
+  This is intentional: a system that reached SAFE had serious repeated faults
+  and should not silently recover without human acknowledgement.
+
+─────────────────────────────────────────────────────────────────────────────
+
+4. FAULT HANDLING STRATEGY
+----------------------------
+
+Three layers of fault handling:
+
+  LAYER 1 - Detection (control.c):
+    Evaluates inputs against thresholds.
+    Raises fault signals when conditions are met.
+    Does not directly modify FaultStatus.
+
+  LAYER 2 - Management (fault.c):
+    Receives fault signals from control.c.
+    Sets/clears bitwise fault flags.
+    Increments fault counters.
+    Tracks persistence across cycles.
+
+  LAYER 3 - Escalation (state.c):
+    Reads fault data from fault.c.
+    Decides system health state based on fault severity and persistence.
+    Does not modify fault data.
+
+This three-layer approach ensures:
+  - Detection logic is separate from tracking logic
+  - Tracking logic is separate from escalation logic
+  - Each layer can be modified independently
+
+Bitwise flags were chosen because:
+  - Memory efficient (4 faults in 1 integer)
+  - Fast to check and modify
+  - Standard practice in automotive ECU software
+  - Easy to extend (add new bit positions for new faults)
+
+─────────────────────────────────────────────────────────────────────────────
+
+5. DEFENSIVE PROGRAMMING PRINCIPLES APPLIED
+---------------------------------------------
+
+  - Invalid inputs are rejected, not crashed on
+  - Last known valid values are preserved when inputs are bad
+  - Illegal mode transitions are blocked, not silently accepted
+  - SAFE state requires explicit reset, not auto-recovery
+  - All fault occurrences are counted and logged, nothing is hidden
+  - Every state change is logged with a reason
+  - Priority ordering ensures the most critical issue is always reported first
+
+─────────────────────────────────────────────────────────────────────────────
+
+6. WHAT GOES WRONG IF ORDER CHANGES - SUMMARY
+-----------------------------------------------
+
+  If validate runs AFTER control   : control acts on garbage input values
+  If mode runs AFTER control       : control checks wrong operating context
+  If control runs AFTER faults     : fault manager processes stale signals
+  If faults run AFTER state        : state decided without current fault data
+  If state runs AFTER log          : log shows wrong/old system state
+  If log runs BEFORE anything      : log shows last cycle's data for everything
+
+The fixed order is not arbitrary - it is the only correct order given
+the data dependencies between modules.

@@ -1,0 +1,236 @@
+TEST CASES - ALL 9 MANDATORY SCENARIOS
+========================================
+
+This document explains each mandatory test case, what inputs are used,
+what the system should do, and why.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 1: NORMAL START
+--------------------------
+Scenario:
+  Vehicle starts from OFF, transitions through ACC, then to IGNITION_ON.
+  All inputs are within safe ranges.
+
+Inputs:
+  Cycle 1: Mode = OFF,         Speed = 0,  Temp = 20, Gear = 0
+  Cycle 2: Mode = ACC,         Speed = 0,  Temp = 20, Gear = 0
+  Cycle 3: Mode = IGNITION_ON, Speed = 40, Temp = 80, Gear = 1
+
+Expected Behaviour:
+  - OFF -> ACC transition: LEGAL, no fault
+  - ACC -> IGNITION_ON transition: LEGAL, no fault
+  - Speed 40: below 120, no overspeed
+  - Temp 80: below 95, normal temperature
+  - Gear 1: valid, no fault
+  - System State: NORMAL throughout
+  - No fault flags set, all counters at 0
+
+What this test proves:
+  The happy path works. The system can start up cleanly and run without
+  triggering any false faults.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 2: OVERSPEED
+-----------------------
+Scenario:
+  Vehicle is running normally but speed exceeds the threshold.
+
+Inputs:
+  Mode = IGNITION_ON, Speed = 130, Temp = 85, Gear = 4
+
+Expected Behaviour:
+  - Speed 130 > 120: FAULT_OVERSPEED flag set
+  - fault_counters[0] increments to 1
+  - System State: DEGRADED (one active fault)
+  - Log shows: "FAULT: OVERSPEED | Speed=130 | Count=1"
+
+What this test proves:
+  The overspeed detection threshold works correctly.
+  A single overspeed event moves the system to DEGRADED, not SAFE.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 3: HIGH TEMPERATURE WARNING
+---------------------------------------
+Scenario:
+  Temperature is elevated but not yet critical.
+
+Inputs:
+  Temp = 100 (above 95, below 110)
+
+Expected Behaviour:
+  - Temperature 100 > 95 but <= 110: HIGH TEMPERATURE WARNING (not a fault)
+  - No FAULT_OVERTEMP flag set (this is a warning, not a critical fault)
+  - System State: DEGRADED (warning condition)
+  - Log shows: "WARNING: High temperature (100 C). Monitor closely."
+  - System does NOT crash
+
+What this test proves:
+  The tiered temperature handling works. Warnings and faults are treated
+  differently. The system handles non-critical issues gracefully.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 4: CRITICAL OVERHEAT
+--------------------------------
+Scenario:
+  Temperature exceeds the critical threshold.
+
+Inputs:
+  Temp = 115 (above 110)
+
+Expected Behaviour:
+  - Temperature 115 > 110: CRITICAL OVERHEAT
+  - FAULT_OVERTEMP flag set
+  - fault_counters[1] increments
+  - System State: DEGRADED (or SAFE if persistent)
+  - Log shows: "FAULT: CRITICAL OVERHEAT | Temp=115 | Count=1"
+  - State change logged with reason
+
+What this test proves:
+  Critical temperature triggers a full fault (not just a warning).
+  State escalation happens correctly.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 5: INVALID GEAR
+--------------------------
+Scenario:
+  An invalid gear value is received.
+
+Inputs:
+  Gear = 9 (valid range is 0-5)
+
+Expected Behaviour:
+  - Input validation catches gear=9 as out of range
+  - Last known valid gear value is preserved
+  - FAULT_INVALID_GEAR flag set
+  - fault_counters[2] increments
+  - System State: DEGRADED
+  - Log shows: "FAULT: INVALID GEAR | Gear=9 | Count=1"
+  - System does NOT crash
+
+What this test proves:
+  Invalid input is handled safely. The system doesn't crash on bad data.
+  Defensive programming works as intended.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 6: ILLEGAL MODE TRANSITION
+--------------------------------------
+Scenario:
+  An illegal mode jump is attempted (skipping ACC).
+
+Inputs:
+  Current Mode = OFF, Requested Mode = IGNITION_ON (skipping ACC)
+
+Expected Behaviour:
+  - Mode module detects: OFF -> IGNITION_ON is ILLEGAL
+  - System forced into MODE_FAULT
+  - FAULT_INVALID_MODE flag set
+  - fault_counters[3] increments
+  - System State: DEGRADED
+  - Log shows: "ILLEGAL TRANSITION: OFF -> IGNITION_ON | Forced to FAULT MODE"
+
+What this test proves:
+  The mode transition table is enforced. Illegal jumps are caught and
+  handled safely rather than silently accepted.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 7: MULTIPLE FAULTS IN ONE CYCLE
+-------------------------------------------
+Scenario:
+  Several fault conditions occur simultaneously in a single cycle.
+
+Inputs:
+  Speed = 140, Temp = 120, Gear = 9, Mode = IGNITION_ON
+
+Expected Behaviour:
+  - Speed 140 > 120: FAULT_OVERSPEED set
+  - Temp 120 > 110: FAULT_OVERTEMP set (CRITICAL OVERHEAT)
+  - Gear 9 > 5: FAULT_INVALID_GEAR set
+  - fault_flags = FAULT_OVERSPEED | FAULT_OVERTEMP | FAULT_INVALID_GEAR
+  - All three fault counters increment
+  - System State: SAFE (multiple critical faults)
+  - Priority order respected in log:
+      1st logged: Critical Overheat
+      2nd logged: Invalid Gear
+      3rd logged: Overspeed
+
+What this test proves:
+  Multiple simultaneous faults are all detected and tracked independently.
+  Priority ordering is applied correctly in the log output.
+  The system escalates to SAFE state when warranted.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 8: PERSISTENT FAULT ACROSS CYCLES
+---------------------------------------------
+Scenario:
+  The same critical fault occurs in 3 or more consecutive cycles.
+
+Inputs:
+  Cycle 1: Temp = 115 (critical overheat)
+  Cycle 2: Temp = 115 (critical overheat again)
+  Cycle 3: Temp = 115 (critical overheat again)
+
+Expected Behaviour:
+  Cycle 1: FAULT_OVERTEMP set, counter=1, persistent_counter=1, State=DEGRADED
+  Cycle 2: FAULT_OVERTEMP set, counter=2, persistent_counter=2, State=DEGRADED
+  Cycle 3: FAULT_OVERTEMP set, counter=3, persistent_counter=3
+           -> persistent_fault_flags now has FAULT_OVERTEMP bit set
+           -> State escalates to SAFE
+  Log shows persistent fault clearly each cycle.
+
+What this test proves:
+  Persistent fault tracking works across cycles.
+  The system correctly escalates to SAFE after sustained critical faults.
+  Fault counters accumulate correctly.
+
+─────────────────────────────────────────────────────────────────────────────
+
+TEST CASE 9: RECOVERY / RESET LOGIC
+--------------------------------------
+Scenario:
+  After previous warnings or faults, inputs return to normal values.
+
+Inputs:
+  Previous cycles had faults. Now:
+  Speed = 50, Temp = 70, Gear = 2, Mode = IGNITION_ON
+
+Expected Behaviour (team-defined, must be documented):
+
+  Option A - Automatic Recovery (if system was only DEGRADED):
+    - All fault flags clear (no active faults this cycle)
+    - System State returns to NORMAL
+    - Log shows: "STATE CHANGE: DEGRADED -> NORMAL | All faults cleared"
+
+  Option B - Manual Reset Required (if system was in SAFE):
+    - Inputs are normal but system stays in SAFE
+    - Log shows: "SAFE STATE ACTIVE. Manual reset required to resume normal operation."
+    - System does NOT auto-recover from SAFE
+
+What this test proves:
+  Recovery behaviour is defined and consistent.
+  The distinction between DEGRADED recovery (automatic) and
+  SAFE recovery (manual reset) is correctly implemented.
+
+─────────────────────────────────────────────────────────────────────────────
+
+SUMMARY TABLE
+--------------
+
+  TC#  Scenario                    Key Input           Expected State
+  ─────────────────────────────────────────────────────────────────────
+  1    Normal Start                Speed=40,Temp=80    NORMAL
+  2    Overspeed                   Speed=130           DEGRADED
+  3    High Temperature Warning    Temp=100            DEGRADED (warning)
+  4    Critical Overheat           Temp=115            DEGRADED/SAFE
+  5    Invalid Gear                Gear=9              DEGRADED
+  6    Illegal Mode Transition     OFF->IGNITION_ON    FAULT MODE
+  7    Multiple Faults             Speed=140,Temp=120  SAFE
+  8    Persistent Fault            Temp=115 x3 cycles  SAFE
+  9    Recovery                    All normal          NORMAL or SAFE(reset)

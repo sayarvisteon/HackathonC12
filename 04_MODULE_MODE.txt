@@ -1,0 +1,105 @@
+MODULE: MODE CONTROLLER (mode.h / mode.c)
+==========================================
+
+PURPOSE
+--------
+This module manages the vehicle's operating mode.
+It decides whether a requested mode transition is LEGAL or ILLEGAL,
+updates the current mode accordingly, and forces FAULT mode if something
+goes wrong.
+
+It runs SECOND in every cycle, right after inputs are validated.
+
+─────────────────────────────────────────────────────────────────────────────
+
+THE FOUR MODES
+---------------
+
+MODE_OFF
+  - Vehicle is completely powered off
+  - No engine, no ECU activity beyond basic standby
+  - Starting point for every session
+
+MODE_ACC (Accessory)
+  - Key is turned to accessory position
+  - Electrical systems work (radio, dashboard lights)
+  - Engine is NOT running
+  - Intermediate step before ignition
+
+MODE_IGNITION_ON
+  - Engine is fully running
+  - All ECU functions are active
+  - Full control logic, fault detection, and state management are live
+
+MODE_FAULT
+  - System has detected an illegal or unsafe condition
+  - The ECU locks into this mode to prevent further damage
+  - Recovery requires a defined reset procedure
+
+─────────────────────────────────────────────────────────────────────────────
+
+LEGAL TRANSITION TABLE
+-----------------------
+Not every mode change is allowed. The system enforces a strict transition map.
+
+  FROM          TO              ALLOWED?
+  ─────────────────────────────────────
+  OFF        -> ACC             YES
+  ACC        -> IGNITION_ON     YES
+  IGNITION_ON-> ACC             YES  (engine off, accessories still on)
+  ANY        -> OFF             YES  (always allowed to power down)
+  ANY        -> FAULT           YES  (system can always enter fault)
+  OFF        -> IGNITION_ON     NO   (must go through ACC first)
+  FAULT      -> anything        NO   (must reset first)
+
+If an illegal transition is requested:
+  - The transition is BLOCKED
+  - The system is forced into MODE_FAULT
+  - The fault is logged with the reason
+  - FAULT_INVALID_MODE bit is set in the FaultStatus
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION: update_mode()
+------------------------
+What it does:
+  1. Reads the requested_mode from VehicleInput
+  2. Compares it against the current_mode in VehicleStatus
+  3. Checks the transition table to see if the change is legal
+  4. If legal   -> updates current_mode, saves old mode to previous_mode
+  5. If illegal -> forces MODE_FAULT, sets FAULT_INVALID_MODE flag
+
+Implementation note:
+  Uses a switch-case on the current mode, with nested checks for the
+  requested mode. This is the standard embedded C pattern for state machines.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHY PREVIOUS MODE IS TRACKED
+------------------------------
+The VehicleStatus struct stores both current_mode and previous_mode.
+
+This is needed for:
+  - Detecting that a transition just happened (current != previous)
+  - Logging the exact transition (e.g. "ACC -> IGNITION_ON")
+  - Debugging: knowing what state the system came from when a fault occurred
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHY THIS MODULE RUNS BEFORE CONTROL LOGIC
+-------------------------------------------
+Control logic (overspeed, temperature checks) only makes sense when the
+vehicle is in IGNITION_ON mode. If the mode hasn't been updated yet,
+control logic might run checks on a vehicle that's technically still in OFF mode.
+
+By updating the mode first, the control module can check:
+  "Is the vehicle actually running before I evaluate overspeed?"
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT GOES WRONG IF THIS MODULE IS REORDERED
+---------------------------------------------
+- If mode runs AFTER control logic: control checks run on stale mode data.
+  A vehicle in OFF mode might incorrectly trigger overspeed faults.
+- If mode runs AFTER fault manager: fault flags are set before the mode
+  that caused them is even registered, making fault logs misleading.

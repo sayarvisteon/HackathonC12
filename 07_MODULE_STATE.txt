@@ -1,0 +1,126 @@
+MODULE: SAFE-STATE MANAGER (state.h / state.c)
+===============================================
+
+PURPOSE
+--------
+This module evaluates the overall health of the ECU system and assigns
+one of three system states: NORMAL, DEGRADED, or SAFE.
+
+It uses the fault data from the Fault Manager to make this decision.
+It runs FIFTH in every cycle, after faults have been updated.
+
+─────────────────────────────────────────────────────────────────────────────
+
+THE THREE SYSTEM STATES
+------------------------
+
+STATE_NORMAL
+  - No active faults in the current cycle
+  - All inputs are within valid ranges
+  - Vehicle is operating as expected
+  - No action required beyond normal logging
+
+STATE_DEGRADED
+  - One major active fault is present, OR
+  - Repeated warnings have been occurring (e.g. high temperature for multiple cycles)
+  - The vehicle can still operate but with reduced confidence
+  - Logs must clearly indicate what is causing the degraded state
+  - System is watching closely for escalation
+
+STATE_SAFE
+  - Two or more persistent critical faults are active (active for 3+ cycles)
+  - The system has determined it is no longer safe to operate normally
+  - The ECU locks into SAFE state
+  - Once in SAFE, the system does NOT automatically recover
+  - A defined reset condition must be met before returning to NORMAL
+
+─────────────────────────────────────────────────────────────────────────────
+
+TRANSITION RULES
+-----------------
+
+NORMAL -> DEGRADED:
+  Triggered when:
+  - fault_flags has at least one active fault bit set, OR
+  - A high temperature warning (not yet critical) has persisted
+
+DEGRADED -> SAFE:
+  Triggered when:
+  - persistent_fault_flags has 2 or more bits set
+    (meaning 2+ faults have been active for 3+ consecutive cycles)
+
+SAFE -> NORMAL (Recovery):
+  NOT automatic.
+  Requires a defined reset condition, such as:
+  - All fault flags cleared
+  - System explicitly reset by operator
+  - A specific reset function called
+  Until reset, the system stays in SAFE regardless of current inputs.
+
+DEGRADED -> NORMAL:
+  Triggered when:
+  - All fault flags are cleared (no active faults this cycle)
+
+─────────────────────────────────────────────────────────────────────────────
+
+FUNCTION: evaluate_system_state()
+-----------------------------------
+What it does:
+  1. Reads fault_flags and persistent_fault_flags from FaultStatus
+  2. Counts how many persistent faults are active
+  3. Applies the transition rules above
+  4. Updates system_state in VehicleStatus
+  5. Saves the old state to previous_state before updating
+     (so the log module can detect and report state changes)
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHY PREVIOUS STATE IS TRACKED
+-------------------------------
+The VehicleStatus struct stores both system_state and previous_state.
+
+This allows the log module to detect exactly when a state change happened:
+  "System transitioned from NORMAL to DEGRADED due to overspeed fault"
+
+Without previous_state, you'd only know the current state, not that it changed.
+
+─────────────────────────────────────────────────────────────────────────────
+
+DETERMINISTIC TRANSITIONS
+---------------------------
+Every state transition must be deterministic - meaning:
+  Given the same fault data, the system ALWAYS reaches the same state.
+  There is no randomness, no ambiguity, no "maybe".
+
+This is critical in embedded/automotive systems because:
+  - Engineers must be able to predict system behaviour
+  - Safety certification requires provable, repeatable behaviour
+  - Debugging is impossible if state transitions are unpredictable
+
+─────────────────────────────────────────────────────────────────────────────
+
+SAFE STATE BEHAVIOUR - WHY NO AUTO-RECOVERY?
+---------------------------------------------
+Once in SAFE state, the system does not automatically recover even if
+all faults clear in the next cycle.
+
+Reason:
+  If a critical fault occurred 3+ times in a row, something is seriously wrong.
+  Auto-recovery would mean the system silently goes back to normal without
+  anyone acknowledging the problem.
+  In a real vehicle, this could be dangerous.
+
+  A deliberate reset (e.g. operator acknowledgement, system restart) ensures
+  that a human or a higher-level system has reviewed the situation before
+  normal operation resumes.
+
+─────────────────────────────────────────────────────────────────────────────
+
+WHAT GOES WRONG IF THIS MODULE IS REORDERED
+---------------------------------------------
+- If state evaluation runs BEFORE fault manager: state is decided on last
+  cycle's fault data, always one cycle behind.
+- If state evaluation runs BEFORE control logic: faults haven't been detected
+  yet, so state will always appear NORMAL even when it shouldn't be.
+- If state evaluation runs AFTER logging: the log prints the old state,
+  missing the state change that just happened this cycle.
